@@ -5397,6 +5397,57 @@ class TestOps(mlx_tests.MLXTestCase):
         with self.assertRaises(ValueError):
             mx.broadcast_shapes((2, 3, 4), (2, 5, 4))
 
+    @unittest.skipUnless(mx.cuda.is_available(), "requires CUDA")
+    def test_cuda_segmented_sort(self):
+        rng = np.random.default_rng(5284)
+        with mx.stream(mx.gpu):
+            for width in (4096, 4097, 4608, 4609):
+                with self.subTest(width=width):
+                    data = rng.integers(0, 128, (192, width), dtype=np.uint32)
+                    data[:, ::3] |= np.uint32(1 << 31)
+                    x = mx.array(data) + mx.array(1, mx.uint32)
+                    values = mx.sort(x)
+                    indices = mx.argsort(x)
+                    gathered = mx.take_along_axis(x, indices, axis=-1)
+                    mx.eval(values, indices, gathered)
+                    expected = np.sort(data) + 1
+                    np.testing.assert_array_equal(values, expected)
+                    np.testing.assert_array_equal(gathered, expected)
+                    np.testing.assert_array_equal(
+                        indices, np.argsort(data, kind="stable")
+                    )
+                    np.testing.assert_array_equal(x, data + 1)
+
+            data = rng.integers(0, 2**32, (64, 65536), dtype=np.uint32)
+            x = mx.array(data)
+            np.testing.assert_array_equal(mx.sort(x), np.sort(data))
+            np.testing.assert_array_equal(x, data)
+
+    @unittest.skipUnless(mx.cuda.is_available(), "requires CUDA")
+    def test_cuda_segmented_argsort_nan(self):
+        bits = np.array(
+            [
+                0x7FC00002,
+                0x80000000,
+                0xFFC00001,
+                0x00000000,
+                0x7FC00001,
+                0xFF800000,
+                0x7F800000,
+            ],
+            dtype=np.uint32,
+        )
+        with mx.stream(mx.gpu):
+            for shift in (0, 1):
+                data = np.resize(np.roll(bits, shift), (192, 4097)).view(np.float32)
+                x = mx.array(data)
+                indices = mx.argsort(x)
+                expected = np.argsort(data, kind="stable")
+                np.testing.assert_array_equal(indices, expected)
+                np.testing.assert_array_equal(
+                    np.asarray(x).view(np.uint32), data.view(np.uint32)
+                )
+
     def test_sort_transposed(self):
         # The sorted axis can keep the smallest or largest stride while the
         # axes that are not sorted are no longer a row major block, which is

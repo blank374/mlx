@@ -23,6 +23,12 @@ constexpr int N_PER_THREAD = 8;
 
 namespace cu {
 
+bool try_radix_sort(
+    CommandEncoder& encoder,
+    const array& in,
+    array& out,
+    bool argsort);
+
 namespace cg = cooperative_groups;
 
 template <typename T>
@@ -1038,12 +1044,18 @@ void multi_block_sort(
   }
 }
 
-void gpu_merge_sort(
+void gpu_sort(
     const Stream& s,
     const array& in,
     array& out,
     int axis_,
     bool argsort) {
+  auto& encoder = cu::get_command_encoder(s);
+  if (out.size() == 0) {
+    out.set_data(cu::malloc_async(out.nbytes(), encoder));
+    return;
+  }
+
   int axis = axis_ < 0 ? axis_ + in.ndim() : axis_;
   int size_sorted_axis = in.shape(axis);
 
@@ -1071,23 +1083,13 @@ void gpu_merge_sort(
   int n_blocks = (size_sorted_axis + n_per_block - 1) / n_per_block;
 
   if (n_blocks > 1) {
+    if (axis == in.ndim() - 1 && in.flags().row_contiguous &&
+        cu::try_radix_sort(encoder, in, out, argsort)) {
+      return;
+    }
     return multi_block_sort(s, in, out, axis, n_blocks, argsort);
   }
   return single_block_sort(s, in, out, axis, bn, argsort);
-}
-
-void gpu_sort(
-    const Stream& s,
-    const array& in,
-    array& out,
-    int axis,
-    bool argsort) {
-  auto& encoder = cu::get_command_encoder(s);
-  if (out.size() == 0) {
-    out.set_data(cu::malloc_async(out.nbytes(), encoder));
-    return;
-  }
-  gpu_merge_sort(s, in, out, axis, argsort);
 }
 
 } // namespace
